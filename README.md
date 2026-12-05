@@ -2,7 +2,7 @@
 
 Prótesis mecánica de pulgar, de código abierto, que se ajusta a la medida de cada paciente. Se toman 11 medidas de la mano con un calibrador, se escriben en el modelo y FreeCAD calcula las 5 piezas listas para imprimir en 3D.
 
-![Ensamblaje de la prótesis en extensión y en flexión](docs/img/ensamblaje.png)
+![Prótesis ensamblada en extensión y en flexión de 15° y 30°, la punta se dobla hacia la palma](docs/img/ensamblaje.png)
 
 ## Qué hace
 
