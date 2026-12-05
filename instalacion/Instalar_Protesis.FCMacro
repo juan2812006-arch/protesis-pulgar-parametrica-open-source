@@ -1,0 +1,58 @@
+# Instalar_Protesis — instala la prótesis de pulgar paramétrica en FreeCAD 1.1 (Windows, macOS y Linux).
+# Uso: Archivo > Abrir > este archivo (se abre en el editor de macros) > Macro > Ejecutar macro (o el botón ▶ verde).
+# Copia el módulo ProtesisParam (carpeta junto a esta macro) a la carpeta Mod del usuario y las macros
+# Medidas_Protesis y Exportar_STL a la carpeta de macros. Después hay que REINICIAR FreeCAD.
+import os, shutil, importlib
+import FreeCAD as App
+
+try:
+    from PySide import QtGui
+except Exception:
+    QtGui = None
+
+
+def _aviso(titulo, texto):
+    App.Console.PrintMessage(texto + "\n")
+    if QtGui and App.GuiUp:
+        QtGui.QMessageBox.information(None, titulo, texto)
+
+
+def _origen():
+    """carpeta del paquete: la de esta macro; si no se sabe, se pregunta."""
+    d = os.path.dirname(os.path.abspath(globals().get("__file__", "")))
+    if os.path.isdir(os.path.join(d, "ProtesisParam")):
+        return d
+    if QtGui and App.GuiUp:
+        d = QtGui.QFileDialog.getExistingDirectory(None, "Elige la carpeta 2_Instalacion del paquete")
+        if d and os.path.isdir(os.path.join(d, "ProtesisParam")):
+            return d
+    raise RuntimeError("No encuentro la carpeta ProtesisParam junto a Instalar_Protesis.FCMacro")
+
+
+def instalar():
+    src = _origen()
+    mod = os.path.join(App.getUserAppDataDir(), "Mod", "ProtesisParam")
+    if os.path.isdir(mod):
+        shutil.rmtree(mod)
+    shutil.copytree(os.path.join(src, "ProtesisParam"), mod, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    macros = {App.getUserMacroDir(False), App.getUserMacroDir(True)}  # la de por defecto y la de Preferencias > Python > Macro
+    for m in sorted(d for d in macros if d):
+        os.makedirs(m, exist_ok=True)
+        for f in ("Medidas_Protesis.FCMacro", "Exportar_STL.FCMacro"):
+            shutil.copy2(os.path.join(src, f), m)
+    faltan = []
+    for lib in ("numpy", "scipy", "shapely"):  # el módulo las necesita; vienen con FreeCAD 1.1, pero se comprueba
+        try:
+            importlib.import_module(lib)
+        except Exception:
+            faltan.append(lib)
+    txt = ("Módulo instalado en:\n%s\n\nMacros copiadas a:\n%s\n\n" % (mod, "\n".join(sorted(d for d in macros if d))))
+    if faltan:
+        txt += ("ATENCIÓN: faltan librerías de Python: %s.\nVer la Guía de uso, apartado «Si falta una librería».\n\n"
+                % ", ".join(faltan))
+    txt += "Cierra y vuelve a abrir FreeCAD antes de usar la prótesis."
+    _aviso("Prótesis de pulgar: instalación terminada", txt)
+    return mod, faltan
+
+
+instalar()

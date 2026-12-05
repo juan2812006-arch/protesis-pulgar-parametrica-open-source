@@ -1,0 +1,161 @@
+# Medidas_Protesis — prótesis de pulgar paramétrica (v09)
+# Uso: con el documento de la prótesis abierto, Macro > Macros… > Medidas_Protesis > Ejecutar.
+# Abre una ventana con las 11 medidas del paciente (mm), las escribe todas en la hoja Anatomia, recalcula UNA sola vez
+# (~6 min) y muestra los TORNILLOS que necesita la prótesis (el resumen de la hoja Informe va a la consola). Después: macro Exportar_STL.
+import os
+import FreeCAD as App
+
+CAMPOS = [  # alias, texto, valor de referencia (s 1)
+    ("P1_ancho", "Falange proximal: ancho de lado a lado (donde va el aro)", 22.12),
+    ("P1_grosor", "Falange proximal: grosor dorso–palma (mismo sitio)", 21.42),
+    ("P1_largo", "Pliegue de la base del pulgar (MCF) → pliegue IF, por la palma", 32.0),
+    ("IF_ancho", "Nudillo IF: ancho de lado a lado", 20.6),
+    ("IF_grosor", "Nudillo IF: grosor dorso–palma", 17.2),
+    ("M_ancho", "Muñón: ancho a media longitud", 20.0),
+    ("M_grosor", "Muñón: grosor dorso–palma a media longitud", 16.6),
+    ("M_largo", "Muñón: pliegue IF → extremo del muñón", 17.3),
+    ("C_largo", "Pulgar sano: pliegue IF → punta", 25.0),
+    ("C_ancho", "Pulgar sano: ancho a la base de la uña", 20.0),
+    ("C_grosor", "Pulgar sano: grosor a la base de la uña", 13.1),
+]
+S_MIN, S_MAX = 0.70, 1.20   # rango probado (× referencia)
+# Huella del inserto (v09): figura en relieve de la yema; se reescala con la talla igual que la dactilar (pp_huella_<nombre>.py)
+HUELLAS = [("dactilar", "Huella dactilar (normal)"), ("estrella", "Estrella"), ("corazon", "Corazón"), ("arana", "Araña")]
+
+# Tornillos (2026-11-16, medidos en el modelo: tools/param/screw_lengths.py). Las 4 articulaciones son herrajes FIJOS (mismos
+# avellanados, pasos y pilotos en todas las tallas 0.70–1.20) → UNA sola familia sirve para todas las tallas (máximo permitido: 2).
+# Cabeza avellanada DIN 965 / ISO 7046. Paso Ø2.11–2.13 (J1–J3) y Ø1.77 (J4): un tornillo más grueso roscaría la pieza que gira.
+# Longitud = la mayor estándar sin que la punta asome por la cara interior (lado del dedo) ni choque con el otro tornillo (J3).
+TORNILLO_TIPO = "cabeza avellanada (DIN 965 / ISO 7046), acero inoxidable"
+TORNILLOS = [  # junta, piezas que une, cantidad, medida, nota
+    ("J1", "aro (Ring) – biela (Link)", 2, "M2 × 5 mm", "uno por lado; máx. 5.4 mm"),
+    ("J2", "manga (Cup) – punta (Tip)", 2, "M2 × 6 mm", "uno por lado; máx. 6.1 mm"),
+    ("J3", "biela (Link) – punta (Tip)", 2, "M2 × 6 mm", "uno por lado; con 8 mm chocan dentro"),
+    ("J4", "manga (Cup) – aro (Ring), nudillo IF", 1, "M1.6 × 4 mm", "uno; máx. 4.7 mm"),
+]
+
+
+def tornillos_texto(doc=None):
+    """lista de tornillos para la ventana final, Informe.txt y la consola."""
+    tot = {}
+    for _, _, n, med, _ in TORNILLOS: tot[med] = tot.get(med, 0) + n
+    L = ["ESTA PRÓTESIS NECESITA ESTOS TORNILLOS", "(%s)" % TORNILLO_TIPO, ""]
+    L += ["%s  %d × %-12s %s  (%s)" % (j, n, med, que, nota) for j, que, n, med, nota in TORNILLOS]
+    L += ["", "Total: " + " + ".join("%d × %s" % (n, m) for m, n in tot.items()) + " (%d tornillos)." % sum(tot.values()),
+          "Son los mismos en todas las tallas (0.70–1.20): las articulaciones son piezas de tamaño fijo, así que basta una sola familia.",
+          "Si cuesta mucho atornillar, repasar el agujero piloto con una broca de 1.5 mm (M2) o 1.2 mm (M1.6)."]
+    if doc is not None:
+        err = [o.Label for o in doc.Objects if "Invalid" in o.State or "Error" in o.State]
+        if err:
+            L += ["", "ATENCIÓN: piezas con error (medidas fuera del rango del método): %s" % ", ".join(err)]
+    return "\n".join(L)
+
+
+def leer(doc):
+    an = doc.getObject("Anatomia")
+    return {k: float(getattr(an.get(k), "Value", an.get(k))) for k, _, _ in CAMPOS}
+
+
+def nodo_huella(doc):
+    """nodo del inserto con la propiedad Huella (maestro v09+), o None (maestros anteriores: solo dactilar)"""
+    n = [o for o in doc.Objects if getattr(o, "Tipo", "") == "tipins2" and hasattr(o, "Huella")]
+    return n[0] if n else None
+
+
+def aplicar(doc, valores, huella=None):
+    """Escribe las medidas (y la huella) sin recalcular entre medias y recalcula una sola vez."""
+    an = doc.getObject("Anatomia"); nh = nodo_huella(doc)
+    doc.RecomputesFrozen = True
+    try:
+        for k, _, _ in CAMPOS:
+            an.set(k, "%.2f" % float(valores[k]))
+        if huella and nh is not None and nh.Huella != huella:
+            nh.Huella = huella; nh.touch()
+    finally:
+        doc.RecomputesFrozen = False
+    doc.recompute()
+
+
+def _cumple(v, crit):
+    crit = crit.replace("'", "").strip()
+    try:
+        if crit.startswith("≤"): return v <= float(crit[1:]) + 1e-9
+        if crit.startswith("≥"): return v >= float(crit[1:]) - 1e-9
+    except ValueError:
+        pass
+    return None
+
+
+def resumen(doc):
+    inf = doc.getObject("Informe"); filas = []; avisos = 0
+    for i in range(5, 40):
+        try:
+            t = inf.get("A%d" % i); v = float(inf.get("B%d" % i)); c = str(inf.get("C%d" % i))
+        except Exception:
+            continue
+        ok = _cumple(v, c)
+        if ok is False: avisos += 1
+        filas.append("%s %s: %.2f   (bien si %s)" % ("✔" if ok is not False else "✖", t, v, c))
+    err = [o.Label for o in doc.Objects if "Invalid" in o.State or "Error" in o.State]
+    cab = ("PIEZAS CON ERROR (medidas fuera del rango del método): %s\n\n" % ", ".join(err)) if err else ""
+    cab += ("Todo dentro de lo esperado." if not avisos else "%d comprobación(es) con aviso: ver la columna «Qué significa» de la hoja Informe." % avisos)
+    return cab + "\n\n" + "\n".join(filas)
+
+
+def dialogo(doc):
+    from PySide import QtGui, QtCore
+    W = QtGui
+    dlg = W.QDialog(); dlg.setWindowTitle("Medidas del paciente (mm)")
+    lay = W.QVBoxLayout(dlg)
+    nota = "Escribir las 11 medidas y pulsar «Generar prótesis». El recálculo tarda unos 6 minutos (FreeCAD parecerá colgado)."
+    if os.path.basename(doc.FileName or "").startswith("Protesis_parametrica_v0"):
+        nota += "\nConsejo: antes, Archivo → Guardar como… con otro nombre para no cambiar el archivo de referencia."
+    lab = W.QLabel(nota); lab.setWordWrap(True); lay.addWidget(lab)
+    form = W.QFormLayout(); lay.addLayout(form); cajas = {}; act = leer(doc)
+    for k, txt, ref in CAMPOS:
+        sb = W.QDoubleSpinBox(); sb.setDecimals(2); sb.setRange(3.0, 80.0); sb.setSingleStep(0.1); sb.setSuffix(" mm")
+        sb.setValue(act[k]); sb.setToolTip("%s\nReferencia %.1f · rango probado %.1f – %.1f" % (txt, ref, ref * S_MIN, ref * S_MAX))
+        fila = W.QWidget(); h = W.QHBoxLayout(fila); h.setContentsMargins(0, 0, 0, 0); h.addWidget(sb)
+        r = W.QLabel("%s   [probado %.1f – %.1f]" % (txt, ref * S_MIN, ref * S_MAX)); h.addWidget(r)
+        form.addRow(k, fila); cajas[k] = sb
+    nh = nodo_huella(doc); hcb = None
+    if nh is not None:
+        hcb = W.QComboBox()
+        for key, txt in HUELLAS: hcb.addItem(txt, key)
+        hcb.setCurrentIndex([k for k, _ in HUELLAS].index(nh.Huella))
+        hcb.setToolTip("Figura en relieve de la yema del inserto. Se reescala con la talla (mínimos imprimibles: hoja Funcional, huella_*).")
+        form.addRow("Huella", hcb)
+    bt = W.QDialogButtonBox(); gen = bt.addButton("Generar prótesis", W.QDialogButtonBox.AcceptRole)
+    bt.addButton("Cancelar", W.QDialogButtonBox.RejectRole); lay.addWidget(bt)
+    bt.accepted.connect(dlg.accept); bt.rejected.connect(dlg.reject)
+    return dlg, cajas, hcb
+
+
+def main():
+    from PySide import QtGui, QtCore
+    doc = App.ActiveDocument
+    if doc is None or doc.getObject("Anatomia") is None or doc.getObject("Informe") is None:
+        QtGui.QMessageBox.warning(None, "Medidas_Protesis", "Abre primero el archivo de la prótesis (Protesis_parametrica_v09)."); return
+    dlg, cajas, hcb = dialogo(doc)
+    if dlg.exec_() != QtGui.QDialog.Accepted: return
+    vals = {k: sb.value() for k, sb in cajas.items()}
+    huella = hcb.itemData(hcb.currentIndex()) if hcb is not None else None
+    fuera = ["%s %.1f" % (k, vals[k]) for k, _, ref in CAMPOS if not (ref * S_MIN - 1e-6 <= vals[k] <= ref * S_MAX + 1e-6)]
+    if fuera and QtGui.QMessageBox.question(None, "Medidas_Protesis", "Fuera del rango probado:\n" + "\n".join(fuera) + "\n\n¿Generar igualmente?") != QtGui.QMessageBox.Yes:
+        return
+    QtGui.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
+    try:
+        App.Console.PrintMessage("Medidas_Protesis: recalculando la prótesis (~6 min)…\n"); QtGui.QApplication.processEvents()
+        aplicar(doc, vals, huella)
+    finally:
+        QtGui.QApplication.restoreOverrideCursor()
+    App.Console.PrintMessage("Medidas_Protesis — hoja Informe:\n" + resumen(doc) + "\n")   # detalle completo: consola + hoja Informe
+    txt = tornillos_texto(doc); nh = nodo_huella(doc)
+    if nh is not None:
+        txt = "Huella del inserto: %s\n\n" % dict(HUELLAS).get(nh.Huella, nh.Huella) + txt
+    App.Console.PrintMessage(txt + "\n")
+    QtGui.QMessageBox.information(None, "Prótesis generada — tornillos", txt + "\n\nDetalle de la talla: hoja Informe. Siguiente paso: macro Exportar_STL.")
+
+
+if not os.environ.get("MEDIDAS_PROTESIS_TEST"):
+    main()

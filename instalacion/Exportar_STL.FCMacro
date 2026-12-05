@@ -1,0 +1,85 @@
+# Exportar_STL — prótesis de pulgar paramétrica (v09)
+# Uso: con el documento de la prótesis (Protesis_parametrica_v09 o una copia) abierto y RECALCULADO con las medidas del paciente, Macro > Macros… > Exportar_STL.
+# Escribe las 5 piezas en STL (malla fina, en la pose de fabricación de cada pieza) en una carpeta junto al archivo:
+#   <archivo>_STL/Ring.stl, Cup.stl, Link.stl, Tip.stl, TipInsert.stl  + Informe.txt (valores de la hoja Informe + tornillos)
+# Cada malla se comprueba (cerrada, sin no-variedades). En alguna talla el mallador de OCC deja sin triángulos una cara-astilla
+# (2026-11-16: Ring s 1.05, cara de 1.26 mm²) y el STL queda con un agujero → se rellenan los agujeros pequeños y, si aún no
+# cierra, se malla más fino. En las mallas que ya salen cerradas no cambia nada.
+import os
+import FreeCAD as App
+import MeshPart, Mesh
+
+PARAM = dict(LinearDeflection=0.02, AngularDeflection=0.2, Relative=False)
+
+
+def malla(s):
+    """malla STL de una forma → (malla, nota). nota = '' si salió cerrada a la primera."""
+    m = MeshPart.meshFromShape(Shape=s, **PARAM)
+    if m.isSolid() and not m.hasNonManifolds():
+        return m, ""
+    m.fillupHoles(200, 0, 0.0)
+    if m.isSolid() and not m.hasNonManifolds():
+        return m, "agujero de malla rellenado"
+    m = MeshPart.meshFromShape(Shape=s, LinearDeflection=0.005, AngularDeflection=0.2, Relative=False)
+    if m.isSolid() and not m.hasNonManifolds():
+        return m, "mallado fino (0.005)"
+    return m, "MALLA ABIERTA: revisar la pieza"
+
+
+def _tornillos(doc):
+    """lista de tornillos de la macro Medidas_Protesis (una sola fuente), si se encuentra."""
+    cands = [os.path.join(App.getUserMacroDir(True), "Medidas_Protesis.FCMacro"),
+             os.path.join(os.path.dirname(doc.FileName or ""), "Medidas_Protesis.FCMacro")]
+    prev = os.environ.get("MEDIDAS_PROTESIS_TEST")
+    for c in cands:
+        if os.path.exists(c):
+            try:
+                os.environ["MEDIDAS_PROTESIS_TEST"] = "1"; g = {"__name__": "exportar_stl"}
+                exec(open(c, encoding="utf-8").read(), g); return g["tornillos_texto"]()
+            except Exception as e:
+                App.Console.PrintWarning("Tornillos: no pude leer %s (%s)\n" % (c, e))
+            finally:
+                if prev is None: os.environ.pop("MEDIDAS_PROTESIS_TEST", None)
+                else: os.environ["MEDIDAS_PROTESIS_TEST"] = prev
+    return ""
+
+
+def exportar(doc):
+    base = os.path.splitext(doc.FileName or os.path.join(os.path.expanduser("~"), "Protesis"))[0] + "_STL"
+    os.makedirs(base, exist_ok=True)
+    errores = [o.Label for o in doc.Objects if "Invalid" in o.State or "Error" in o.State]
+    if errores:
+        App.Console.PrintWarning("Hay objetos con error (medidas fuera del rango del método?): %s\n" % errores)
+    notas = []
+    for lab, name in (("Body_Ring", "Ring"), ("Body_Cup", "Cup"), ("Body_Link", "Link"), ("Body_Tip", "Tip"), ("Body_TipInsert", "TipInsert")):
+        b = [o for o in doc.Objects if o.TypeId == "PartDesign::Body" and o.Label == lab]
+        if not b:
+            App.Console.PrintWarning("No encuentro %s\n" % lab); continue
+        s = b[0].Shape
+        m, nota = malla(s)
+        m.write(os.path.join(base, name + ".stl"))
+        msg = "%s.stl: %d triángulos, sólido válido %s, malla cerrada %s%s\n" % (name, m.CountFacets, s.isValid(), m.isSolid(),
+                                                                             " (%s)" % nota if nota else "")
+        (App.Console.PrintWarning if nota.startswith("MALLA") else App.Console.PrintMessage)(msg)
+        if nota: notas.append("%s.stl: %s" % (name, nota))
+    inf = doc.getObject("Informe")
+    if inf:
+        with open(os.path.join(base, "Informe.txt"), "w", encoding="utf-8") as f:
+            for i in range(5, 40):
+                try: t = inf.get("A%d" % i)
+                except Exception: break
+                try: v = float(inf.get("B%d" % i)); c = inf.get("C%d" % i)
+                except Exception: continue
+                f.write("%-45s %9.2f   (bien si %s)\n" % (t, v, c))
+            f.write("\nMallas STL: %s\n" % ("; ".join(notas) if notas else "todas cerradas a la primera"))
+            tt = _tornillos(doc)
+            if tt: f.write("\n" + tt + "\n")
+    App.Console.PrintMessage("STL escritos en %s\n" % base)
+    return base, notas
+
+
+if not os.environ.get("EXPORTAR_STL_TEST"):
+    doc = App.ActiveDocument
+    if doc is None:
+        raise RuntimeError("Abre primero el documento de la prótesis")
+    exportar(doc)

@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+*.FCBak
+*.FCStd
+*.zip
+*.stl
+.DS_Store
